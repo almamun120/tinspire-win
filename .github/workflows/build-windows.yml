@@ -70,19 +70,54 @@ jobs:
           cd build
           mingw32-make -j"$(nproc)"
 
-      - name: Bundle Qt runtime (windeployqt)
+      - name: Bundle Qt runtime
         run: |
-          mkdir -p dist/tinspire-emu-windows
+          OUT=dist/tinspire-emu-windows
+          QT_DIR=$(cygpath -u "$QT_ROOT_DIR")
+          MINGW_BIN=$(dirname "$(command -v mingw32-make)")
+          mkdir -p "$OUT"
           EXE=$(find build -name tinspire-emu.exe | head -n1)
           echo "Built: $EXE"
-          cp "$EXE" dist/tinspire-emu-windows/
-          windeployqt --release --qmldir qml dist/tinspire-emu-windows/tinspire-emu.exe
-          # MinGW runtime DLLs (windeployqt normally copies them; this is a fallback)
-          MINGW_BIN=$(dirname "$(command -v mingw32-make)")
-          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
-            cp -n "$MINGW_BIN/$dll" dist/tinspire-emu-windows/ 2>/dev/null || true
+          cp "$EXE" "$OUT/"
+
+          # windeployqt does the job when it can; its platform-plugin detection
+          # fails on this setup, so everything is verified/copied manually below.
+          windeployqt --release --qmldir qml "$OUT/tinspire-emu.exe" || echo "windeployqt failed, using manual deploy"
+
+          # Plugins
+          mkdir -p "$OUT/platforms" "$OUT/imageformats" "$OUT/styles"
+          cp -n "$QT_DIR/plugins/platforms/qwindows.dll" "$OUT/platforms/"
+          for f in qjpeg qgif qico qsvg; do
+            cp -n "$QT_DIR/plugins/imageformats/$f.dll" "$OUT/imageformats/" 2>/dev/null || true
           done
-          ls dist/tinspire-emu-windows
+          cp -n "$QT_DIR/plugins/styles/qwindowsvistastyle.dll" "$OUT/styles/" 2>/dev/null || true
+
+          # QML modules used by the app (Controls 1, Dialogs, Layouts, Window, Labs, GraphicalEffects)
+          mkdir -p "$OUT/qml"
+          for m in QtQuick.2 QtQuick QtQml Qt QtGraphicalEffects; do
+            [ -e "$OUT/qml/$m" ] || cp -r "$QT_DIR/qml/$m" "$OUT/qml/$m"
+          done
+          # drop debug-only plugin DLLs (they would pull in debug Qt libs)
+          find "$OUT" -name '*d.dll' | while read -r f; do
+            [ -e "${f%d.dll}.dll" ] && rm -f "$f"
+          done
+
+          printf '[Paths]\nPlugins=.\nImports=qml\nQml2Imports=qml\n' > "$OUT/qt.conf"
+
+          # Copy every DLL the exe / plugins depend on (Qt + MinGW runtime), repeat until stable
+          changed=1
+          while [ "$changed" = 1 ]; do
+            changed=0
+            while IFS= read -r f; do
+              for dll in $(objdump -p "$f" 2>/dev/null | awk '/DLL Name:/ {print $3}'); do
+                [ -e "$OUT/$dll" ] && continue
+                for dir in "$QT_DIR/bin" "$MINGW_BIN"; do
+                  if [ -f "$dir/$dll" ]; then cp "$dir/$dll" "$OUT/"; changed=1; break; fi
+                done
+              done
+            done < <(find "$OUT" -type f \( -name '*.dll' -o -name '*.exe' \))
+          done
+          ls "$OUT"
 
       - name: Zip
         shell: pwsh
