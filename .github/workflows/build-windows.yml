@@ -12,6 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
@@ -19,25 +22,26 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup MSYS2 (MinGW-w64 + Qt 5)
-        uses: msys2/setup-msys2@v2
+      # Qt 5.15.2 + MinGW 8.1 (64-bit) straight from Qt's servers
+      - name: Install Qt 5.15.2 (MinGW)
+        uses: jurplel/install-qt-action@v4
         with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            git
-            zip
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-qt5-base
-            mingw-w64-x86_64-qt5-declarative
-            mingw-w64-x86_64-qt5-quickcontrols
-            mingw-w64-x86_64-qt5-quickcontrols2
-            mingw-w64-x86_64-qt5-graphicaleffects
-            mingw-w64-x86_64-qt5-tools
+          version: '5.15.2'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_mingw81'
+          tools: 'tools_mingw,qt.tools.win64_mingw810'
+          cache: true
+
+      - name: Add MinGW to PATH
+        shell: pwsh
+        run: |
+          $mingw = Join-Path $env:RUNNER_WORKSPACE "Qt\Tools\mingw810_64\bin"
+          if (-not (Test-Path $mingw)) { $mingw = Join-Path (Split-Path $env:RUNNER_WORKSPACE) "Qt\Tools\mingw810_64\bin" }
+          Write-Host "MinGW: $mingw"
+          Add-Content $env:GITHUB_PATH $mingw
 
       - name: Check gif-h submodule
-        shell: msys2 {0}
         run: |
           if [ ! -f core/gif-h/gif.h ]; then
             echo "gif-h submodule missing, cloning manually..."
@@ -45,32 +49,44 @@ jobs:
             git clone https://github.com/jacobly0/gif-h core/gif-h
           fi
 
-      - name: Configure with qmake
-        shell: msys2 {0}
+      # The MinGW kit does not ship zlib, so build a static libz.a with the same compiler
+      - name: Build zlib (static)
         run: |
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib zlib-src
+          cd zlib-src
+          mingw32-make -f win32/Makefile.gcc libz.a
+          mkdir -p ../zlib-dist
+          cp libz.a zlib.h zconf.h ../zlib-dist/
+
+      - name: Configure with qmake
+        run: |
+          ZLIB="$(cygpath -m "$PWD/zlib-dist")"
           mkdir -p build
           cd build
-          qmake ../firebird.pro CONFIG+=release
+          qmake ../firebird.pro CONFIG+=release "INCLUDEPATH+=$ZLIB" "LIBS+=-L$ZLIB"
 
       - name: Compile
-        shell: msys2 {0}
         run: |
           cd build
           mingw32-make -j"$(nproc)"
 
       - name: Bundle Qt runtime (windeployqt)
-        shell: msys2 {0}
         run: |
           mkdir -p dist/tinspire-emu-windows
           EXE=$(find build -name tinspire-emu.exe | head -n1)
+          echo "Built: $EXE"
           cp "$EXE" dist/tinspire-emu-windows/
-          DEPLOY=$(command -v windeployqt-qt5 || command -v windeployqt)
-          "$DEPLOY" --release --qmldir qml dist/tinspire-emu-windows/tinspire-emu.exe
-          # MinGW runtime DLLs that windeployqt may not copy
-          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll zlib1.dll; do
-            cp -n "/mingw64/bin/$dll" dist/tinspire-emu-windows/ || true
+          windeployqt --release --qmldir qml dist/tinspire-emu-windows/tinspire-emu.exe
+          # MinGW runtime DLLs (windeployqt normally copies them; this is a fallback)
+          MINGW_BIN=$(dirname "$(command -v mingw32-make)")
+          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
+            cp -n "$MINGW_BIN/$dll" dist/tinspire-emu-windows/ 2>/dev/null || true
           done
-          cd dist && zip -qr tinspire-emu-windows.zip tinspire-emu-windows
+          ls dist/tinspire-emu-windows
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/tinspire-emu-windows -DestinationPath dist/tinspire-emu-windows.zip
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4

@@ -1,0 +1,102 @@
+name: Build TiNspire Linux (Mint / Ubuntu .deb)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write   # needed to publish the GitHub Release
+
+jobs:
+  build:
+    # Ubuntu 22.04 base = Linux Mint 21.x; the .deb also installs on Mint 22 (Ubuntu 24.04 base)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git zlib1g-dev \
+            qtbase5-dev qtdeclarative5-dev qttools5-dev-tools
+
+      - name: Check gif-h submodule
+        run: |
+          if [ ! -f core/gif-h/gif.h ]; then
+            echo "gif-h submodule missing, cloning manually..."
+            rm -rf core/gif-h
+            git clone https://github.com/jacobly0/gif-h core/gif-h
+          fi
+
+      - name: Configure with qmake
+        run: |
+          mkdir -p build
+          cd build
+          qmake ../firebird.pro CONFIG+=release
+
+      - name: Compile
+        run: |
+          cd build
+          make -j"$(nproc)"
+
+      - name: Package .deb
+        run: |
+          VERSION="1.6.${{ github.run_number }}"
+          PKG=pkg/tinspire-emu
+          mkdir -p $PKG/DEBIAN $PKG/usr/bin $PKG/usr/share/applications \
+                   $PKG/usr/share/icons/hicolor/512x512/apps
+          install -m 755 build/tinspire-emu $PKG/usr/bin/tinspire-emu
+          install -m 755 core/firebird-send $PKG/usr/bin/tinspire-emu-send
+          install -m 644 resources/org.firebird-emus.firebird-emu.png \
+            $PKG/usr/share/icons/hicolor/512x512/apps/tinspire-emu.png
+
+          cat > $PKG/usr/share/applications/tinspire-emu.desktop <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=TiNspire Emu
+          Comment=TI-Nspire CX CAS emulator
+          Exec=tinspire-emu
+          Icon=tinspire-emu
+          Terminal=false
+          Categories=Utility;Education;
+          DESKTOP
+          sed -i 's/^[[:space:]]*//' $PKG/usr/share/applications/tinspire-emu.desktop
+
+          cat > $PKG/DEBIAN/control <<CONTROL
+          Package: tinspire-emu
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: TiNspire Emu <noreply@example.com>
+          Depends: libc6, zlib1g, libqt5core5a, libqt5gui5, libqt5widgets5, libqt5qml5, libqt5quick5, libqt5quickwidgets5, qml-module-qtquick2, qml-module-qtquick-controls, qml-module-qtquick-controls2, qml-module-qtquick-dialogs, qml-module-qtquick-layouts, qml-module-qtquick-window2
+          Description: TI-Nspire CX CAS emulator (Firebird, Qt 5)
+           Native Linux build of the TiNspire Emu app.
+          CONTROL
+          sed -i 's/^          //' $PKG/DEBIAN/control
+
+          mkdir -p dist
+          dpkg-deb --build --root-owner-group $PKG dist/tinspire-emu_${VERSION}_amd64.deb
+          dpkg-deb --info dist/tinspire-emu_${VERSION}_amd64.deb
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinspire-emu-linux-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linux-build-${{ github.run_number }}
+          name: Linux Build ${{ github.run_number }}
+          files: dist/*.deb
