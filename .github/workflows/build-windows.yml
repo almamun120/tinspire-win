@@ -1,0 +1,88 @@
+name: Build TiNspire Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write   # needed to publish the GitHub Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup MSYS2 (MinGW-w64 + Qt 5)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            zip
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-qt5-base
+            mingw-w64-x86_64-qt5-declarative
+            mingw-w64-x86_64-qt5-quickcontrols
+            mingw-w64-x86_64-qt5-quickcontrols2
+            mingw-w64-x86_64-qt5-graphicaleffects
+            mingw-w64-x86_64-qt5-tools
+
+      - name: Check gif-h submodule
+        shell: msys2 {0}
+        run: |
+          if [ ! -f core/gif-h/gif.h ]; then
+            echo "gif-h submodule missing, cloning manually..."
+            rm -rf core/gif-h
+            git clone https://github.com/jacobly0/gif-h core/gif-h
+          fi
+
+      - name: Configure with qmake
+        shell: msys2 {0}
+        run: |
+          mkdir -p build
+          cd build
+          qmake ../firebird.pro CONFIG+=release
+
+      - name: Compile
+        shell: msys2 {0}
+        run: |
+          cd build
+          mingw32-make -j"$(nproc)"
+
+      - name: Bundle Qt runtime (windeployqt)
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist/tinspire-emu-windows
+          EXE=$(find build -name tinspire-emu.exe | head -n1)
+          cp "$EXE" dist/tinspire-emu-windows/
+          DEPLOY=$(command -v windeployqt-qt5 || command -v windeployqt)
+          "$DEPLOY" --release --qmldir qml dist/tinspire-emu-windows/tinspire-emu.exe
+          # MinGW runtime DLLs that windeployqt may not copy
+          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll zlib1.dll; do
+            cp -n "/mingw64/bin/$dll" dist/tinspire-emu-windows/ || true
+          done
+          cd dist && zip -qr tinspire-emu-windows.zip tinspire-emu-windows
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinspire-emu-windows
+          path: dist/tinspire-emu-windows.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-build-${{ github.run_number }}
+          name: Windows Build ${{ github.run_number }}
+          files: dist/tinspire-emu-windows.zip
