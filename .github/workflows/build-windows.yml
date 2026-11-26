@@ -102,6 +102,14 @@ jobs:
             [ -e "${f%d.dll}.dll" ] && rm -f "$f"
           done
 
+          # OpenGL fallbacks: ANGLE (libEGL/libGLESv2) and Mesa software renderer (opengl32sw)
+          for f in libEGL.dll libGLESv2.dll d3dcompiler_47.dll opengl32sw.dll; do
+            cp -n "$QT_DIR/bin/$f" "$OUT/" 2>/dev/null || echo "::warning::$f not found in Qt bin"
+          done
+
+          # Launcher for PCs / VMs without a working OpenGL driver
+          printf '@echo off\r\nset QT_OPENGL=software\r\nstart "" "%%~dp0tinspire-emu.exe"\r\n' > "$OUT/tinspire-emu-software-render.bat"
+
           printf '[Paths]\nPlugins=.\nImports=qml\nQml2Imports=qml\n' > "$OUT/qt.conf"
 
           # Copy every DLL the exe / plugins depend on (Qt + MinGW runtime), repeat until stable
